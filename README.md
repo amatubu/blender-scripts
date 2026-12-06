@@ -39,7 +39,7 @@ QGIS-scripts の一括処理(terrain_batch)の出力フォルダを読み込み�
 | pond(池) | `alti_min` 属性(池のまわりの最低標高) | Z方向に `pond_lower` (m)下げて、`pond_extrude` (m)下に押し出す |
 | lake(湖) | 湖面標高 `lake.surface` | Z方向に `lake_lower` (m)下げて、`lake_extrude` (m)下に押し出す |
 | sea(海) | 0 | Z方向に `sea_lower` (m)下げて、`sea_extrude` (m)下に押し出す |
-| highway(高速道路)・ic(IC のランプ) | Z 値 | Z方向に `highway_extrude` (m)上に押し出し、底面を地形の高さまで下ろす(高架の下をふさぐ) |
+| highway(高速道路)・ic(IC のランプ) | Z 値 | Z方向に `highway_extrude` (m)上に押し出し、底面を地形の高さまで下ろす(高架の下をふさぐ)。IC は重なり合うランプを 1 つの立体にまとめる |
 | road(道路) | Z 値 | 法線方向に `road_extrude` (m)上に押し出す |
 | railway_black / railway_white(鉄道) | Z 値 | 法線方向に `railway_extrude` (m)上に押し出す |
 | trail(散策路) | Z 値 | 法線方向に `trail_extrude` (m)上に押し出す |

@@ -83,6 +83,21 @@ def process_highway(obj, extrude_dist, ground):
     bm.free()
 
 
+# 重なり合う立体を 1 つにまとめる(STL を読み込むと重なった頂点がつながり、非多様体になるため)
+#   ごく短い辺は先につぶしておく(残ると、まとめたあとも立体どうしが辺で接したままになる)
+def union_parts(obj):
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bmesh.ops.dissolve_degenerate(bm, dist=0.02, edges=bm.edges[:])
+    bm.to_mesh(obj.data)
+    bm.free()
+    select(obj)
+    bpy.ops.object.mode_set(mode='EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.mesh.intersect_boolean(operation='UNION', use_self=True, solver='EXACT')
+    bpy.ops.object.mode_set(mode='OBJECT')
+
+
 # 2. QGIS で作ったパーツ(params.json の parts)
 #   川・池・湖・海: 水面の高さ(削る前の地表の高さ)で読み込み、下げてから下に押し出す
 #     池は池のまわりの最低標高(alti_min)、湖は湖面標高、海は 0
@@ -110,6 +125,8 @@ for name in params['parts']:
     elif name in ('highway', 'ic'):
         # IC のランプも高速道路と同じ厚み
         process_highway(obj, params['blender.highway_extrude'], ground)
+        if name == 'ic':
+            union_parts(obj)
     else:
         # railway_black と railway_white は railway_extrude を使う
         bpy.ops.mesh.process_road_polygon(extrude_dist=params[f'blender.{name.split("_")[0]}_extrude'])
