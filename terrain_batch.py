@@ -86,6 +86,7 @@ def process_highway(obj, extrude_dist, ground):
 # 2. QGIS で作ったパーツ(params.json の parts)
 #   川・池・湖・海: 水面の高さ(削る前の地表の高さ)で読み込み、下げてから下に押し出す
 #     池は池のまわりの最低標高(alti_min)、湖は湖面標高、海は 0
+#   高速道路・IC: 高さつきで読み込み、上に押し出して底面を地形まで下ろす
 #   道路・鉄道・散策路: 地表の高さで読み込み、法線方向(上)に押し出す
 water = {
     'river': dict(elevSource='GEOM'),
@@ -106,7 +107,8 @@ for name in params['parts']:
             extrude_dist=params[f'blender.{name}_extrude'],
             move_dist=params[f'blender.{name}_lower'],
         )
-    elif name == 'highway':
+    elif name in ('highway', 'ic'):
+        # IC のランプも高速道路と同じ厚み
         process_highway(obj, params['blender.highway_extrude'], ground)
     else:
         # railway_black と railway_white は railway_extrude を使う
