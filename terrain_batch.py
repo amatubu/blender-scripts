@@ -84,11 +84,12 @@ def process_highway(obj, extrude_dist, ground):
 
 
 # 2. QGIS で作ったパーツ(params.json の parts)
-#   川・池・湖・海: 水面の高さで読み込み、下げてから下に押し出す
+#   川・池・湖・海: 水面の高さ(削る前の地表の高さ)で読み込み、下げてから下に押し出す
+#     池は池のまわりの最低標高(alti_min)、湖は湖面標高、海は 0
 #   道路・鉄道・散策路: 地表の高さで読み込み、法線方向(上)に押し出す
 water = {
     'river': dict(elevSource='GEOM'),
-    'pond': dict(elevSource='FIELD', fieldElevName='alti_set'),
+    'pond': dict(elevSource='FIELD', fieldElevName='alti_min'),
     'lake': dict(elevSource='NONE'),
     'sea': dict(elevSource='NONE'),
 }
@@ -97,7 +98,7 @@ objects = [body]
 for name in params['parts']:
     obj = import_shp(name, **water.get(name, dict(elevSource='GEOM')))
     if name == 'lake':
-        obj.location.z = params['lake.surface']
+        obj.data.transform(Matrix.Translation((0, 0, params['lake.surface'])))
     apply_height_scale(obj)
     select(obj)
     if name in water:
