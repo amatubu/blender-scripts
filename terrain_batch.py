@@ -15,6 +15,7 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.geometry import delaunay_2d_cdt
 
 # params.json の読み込み
 params_path = os.path.abspath(sys.argv[sys.argv.index('--') + 1])
@@ -83,6 +84,17 @@ def process_highway(obj, extrude_dist, ground):
     bm.free()
 
 
+# 穴あきポリゴン(島のある湖など)は BlenderGIS で読み込むと穴まで面が張られるので、
+# 外周と穴の面を制約付きドロネー分割(穴を検出するモード)で張り直す。高さは元の頂点の値を使う
+def fill_with_holes(obj):
+    mesh = obj.data
+    co = [v.co.copy() for v in mesh.vertices]
+    verts, _, faces, orig, _, _ = delaunay_2d_cdt([c.to_2d() for c in co], [], [list(p.vertices) for p in mesh.polygons], 3, 1e-6)
+    mesh.clear_geometry()
+    mesh.from_pydata([(v.x, v.y, co[o[0]].z if o else 0.0) for v, o in zip(verts, orig)], [], faces)
+    mesh.update()
+
+
 # 2. QGIS で作ったパーツ(params.json の parts)
 #   川・池・湖・海: 水面の高さ(削る前の地表の高さ)で読み込み、下げてから下に押し出す
 #     池は池のまわりの最低標高(alti_min)、湖は湖面標高、海は 0
@@ -99,6 +111,9 @@ for name in params['parts']:
     obj = import_shp(name, **water.get(name, dict(elevSource='GEOM')))
     if name == 'lake':
         obj.data.transform(Matrix.Translation((0, 0, params['lake.surface'])))
+    # 川は QGIS の川の処理で穴を分割済み
+    if name in ('lake', 'sea', 'pond'):
+        fill_with_holes(obj)
     apply_height_scale(obj)
     select(obj)
     if name in water:

@@ -43,5 +43,6 @@ QGIS-scripts の一括処理(terrain_batch)の出力フォルダを読み込み�
 | trail(散策路) | Z 値 | 法線方向に `trail_extrude` (m)上に押し出す |
 
 - 読み込んだ直後に高さ強調(`height_scale`)をメッシュに焼き込むので、どのパーツも指定した値がそのまま厚みになります。
+- 池・湖・海は、島などの穴があっても正しく穴になるように、読み込んだあとで面を張り直します(BlenderGIS で読み込むと穴の部分にも面が張られるため)。川は QGIS の川の処理で穴を分割済みです。
 - 同じフォルダに、パーツごとの STL(書き出しスケール `export_scale`)と、確認用の `terrain.blend` を書き出します。
 - BlenderGIS と terrain_addon を有効にしておく必要があります。BlenderGIS の定義済み座標系に、QGIS で処理した座標系(例: EPSG:6679)を登録しておいてください。
