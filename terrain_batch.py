@@ -3,7 +3,7 @@
 # 使い方:
 #   /Applications/Blender.app/Contents/MacOS/Blender -b --python terrain_batch.py -- /path/to/out/params.json
 #
-#   params.json と同じフォルダにある body.tif と各 Shapefile を読み込み、
+#   params.json と同じフォルダにある body.tif と、parts に書かれたパーツの Shapefile を読み込み、
 #   同じフォルダに body.stl などの STL と、確認用の terrain.blend を書き出す。
 #   BlenderGIS と terrain_addon(地形・地図データ処理統合ツール)を有効にしておくこと。
 
@@ -11,8 +11,10 @@
 import json
 import os
 import sys
+import bmesh
 import bpy
-from mathutils import Matrix
+from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 # params.json の読み込み
 params_path = os.path.abspath(sys.argv[sys.argv.index('--') + 1])
@@ -64,31 +66,54 @@ apply_height_scale(body)
 select(body)
 bpy.ops.mesh.bottom_extrude_flatten(target_z=params['blender.base_z'])
 
-# 2. 川・池・湖・海: 水面の高さで読み込み、下げてから下に押し出す
-water = {
-    'river': import_shp('river', elevSource='GEOM'),
-    'pond': import_shp('pond', elevSource='FIELD', fieldElevName='alti_set'),
-    'lake': import_shp('lake', elevSource='NONE'),
-    'sea': import_shp('sea', elevSource='NONE'),
-}
-water['lake'].location.z = params['lake.surface']
-for name, obj in water.items():
-    apply_height_scale(obj)
-    select(obj)
-    bpy.ops.mesh.process_water_polygon(
-        extrude_dist=params[f'blender.{name}_extrude'],
-        move_dist=params[f'blender.{name}_lower'],
-    )
+# 高速道路: Z方向(上)に押し出し、底面を地形の高さまで下ろす(高架の下を地面までふさぐ)
+def process_highway(obj, extrude_dist, ground):
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:], quad_method='BEAUTY', ngon_method='BEAUTY')
+    bottom = bm.verts[:]
+    extruded = bmesh.ops.extrude_face_region(bm, geom=bm.faces[:])['geom']
+    bmesh.ops.translate(bm, verts=[g for g in extruded if isinstance(g, bmesh.types.BMVert)], vec=(0, 0, extrude_dist))
+    for v in bottom:
+        hit = ground.ray_cast(v.co + Vector((0, 0, 10000)), Vector((0, 0, -1)))[0]
+        if hit is not None:
+            v.co.z = min(v.co.z, hit.z)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(obj.data)
+    bm.free()
 
-# 3. 鉄道: 地表の高さで読み込み、法線方向(上)に押し出す
-railways = [import_shp('railway_black', elevSource='GEOM'), import_shp('railway_white', elevSource='GEOM')]
-for obj in railways:
+
+# 2. QGIS で作ったパーツ(params.json の parts)
+#   川・池・湖・海: 水面の高さで読み込み、下げてから下に押し出す
+#   道路・鉄道・散策路: 地表の高さで読み込み、法線方向(上)に押し出す
+water = {
+    'river': dict(elevSource='GEOM'),
+    'pond': dict(elevSource='FIELD', fieldElevName='alti_set'),
+    'lake': dict(elevSource='NONE'),
+    'sea': dict(elevSource='NONE'),
+}
+ground = BVHTree.FromObject(body, bpy.context.evaluated_depsgraph_get())
+objects = [body]
+for name in params['parts']:
+    obj = import_shp(name, **water.get(name, dict(elevSource='GEOM')))
+    if name == 'lake':
+        obj.location.z = params['lake.surface']
     apply_height_scale(obj)
     select(obj)
-    bpy.ops.mesh.process_road_polygon(extrude_dist=params['blender.railway_extrude'])
+    if name in water:
+        bpy.ops.mesh.process_water_polygon(
+            extrude_dist=params[f'blender.{name}_extrude'],
+            move_dist=params[f'blender.{name}_lower'],
+        )
+    elif name == 'highway':
+        process_highway(obj, params['blender.highway_extrude'], ground)
+    else:
+        # railway_black と railway_white は railway_extrude を使う
+        bpy.ops.mesh.process_road_polygon(extrude_dist=params[f'blender.{name.split("_")[0]}_extrude'])
+    objects.append(obj)
 
 # 4. パーツごとに STL を書き出し、確認用に blend ファイルも保存する
-for obj in [body, *water.values(), *railways]:
+for obj in objects:
     select(obj)
     bpy.ops.wm.stl_export(
         filepath=os.path.join(out_dir, obj.name + '.stl'),

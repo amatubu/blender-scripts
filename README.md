@@ -1,7 +1,7 @@
 # blender-scripts
 
 地形の3Dプリント模型を作るための Blender のアドオンとスクリプトです。
-[QGIS-scripts](https://github.com/amatubu/QGIS-scripts) で作った地形の GeoTIFF と川・池・湖・海・鉄道の Shapefile を BlenderGIS で読み込み、厚みをつけてパーツごとの STL に書き出します。
+[QGIS-scripts](https://github.com/amatubu/QGIS-scripts) で作った地形の GeoTIFF と川・池・湖・海・道路・鉄道の Shapefile を BlenderGIS で読み込み、厚みをつけてパーツごとの STL に書き出します。
 
 Blender 5.2 と BlenderGIS を使っています。
 
@@ -22,13 +22,13 @@ Z 方向に拡大(高さ強調)したオブジェクトは、厚みづけの前�
 
 ## terrain_batch.py (一括処理)
 
-QGIS-scripts の一括処理(terrain_batch)の出力フォルダを読み込み、厚みづけから STL の書き出しまでを実行します。
+QGIS-scripts の一括処理(terrain_batch)の出力フォルダを読み込み、厚みづけから STL の書き出しまでを実行します。`terrain.toml` に `blender_app` と `blender_script` を書くと、QGIS の一括処理から続けて実行されます。
 
 ```bash
 /Applications/Blender.app/Contents/MacOS/Blender -b --python terrain_batch.py -- /path/to/out/params.json
 ```
 
-`params.json` と同じフォルダにある `body.tif` と各 Shapefile を読み込み、次の処理をします。値はすべて `params.json`(Excel のセルから読んだ値)を使います。`params.json` の内容は [QGIS-scripts の README](https://github.com/amatubu/QGIS-scripts#paramsjson) を参照してください。
+`params.json` と同じフォルダにある `body.tif` と、`params.json` の `parts` にあるパーツの Shapefile を読み込み、次の処理をします。値はすべて `params.json`(Excel のセルから読んだ値)を使います。`params.json` の内容は [QGIS-scripts の README](https://github.com/amatubu/QGIS-scripts#paramsjson) を参照してください。
 
 | パーツ | 読み込む高さ | 処理 |
 |---|---|---|
@@ -37,7 +37,10 @@ QGIS-scripts の一括処理(terrain_batch)の出力フォルダを読み込み�
 | pond(池) | `alti_set` 属性 | Z方向に `pond_lower` (m)下げて、`pond_extrude` (m)下に押し出す |
 | lake(湖) | 湖面標高 `lake.surface` | Z方向に `lake_lower` (m)下げて、`lake_extrude` (m)下に押し出す |
 | sea(海) | 0 | Z方向に `sea_lower` (m)下げて、`sea_extrude` (m)下に押し出す |
+| highway(高速道路) | Z 値 | Z方向に `highway_extrude` (m)上に押し出し、底面を地形の高さまで下ろす(高架の下をふさぐ) |
+| road(道路) | Z 値 | 法線方向に `road_extrude` (m)上に押し出す |
 | railway_black / railway_white(鉄道) | Z 値 | 法線方向に `railway_extrude` (m)上に押し出す |
+| trail(散策路) | Z 値 | 法線方向に `trail_extrude` (m)上に押し出す |
 
 - 読み込んだ直後に高さ強調(`height_scale`)をメッシュに焼き込むので、どのパーツも指定した値がそのまま厚みになります。
 - 同じフォルダに、パーツごとの STL(書き出しスケール `export_scale`)と、確認用の `terrain.blend` を書き出します。
