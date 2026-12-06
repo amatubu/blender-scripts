@@ -2,7 +2,7 @@
 bl_info = {
     "name": "地形・地図データ処理統合ツール",
     "author": "User",
-    "version": (1, 25),
+    "version": (1, 26),
     "blender": (5, 2, 0),
     "location": "View3D > Sidebar > 地形ツール",
     "description": "底面処理、水系・道路（手動Eキー完全同期版）の加工ツール",
@@ -222,6 +222,9 @@ class MESH_OT_process_road_polygon(bpy.types.Operator):
                 self.report({'WARNING'}, "処理するメッシュオブジェクトを選択してください。")
                 return {'CANCELLED'}
 
+        # スケールが適用されていないオブジェクト(法線方向の押し出しの距離がスケールの分だけ変わる)
+        scaled_objects = [obj.name for obj in selected_objects if tuple(obj.scale) != (1.0, 1.0, 1.0)]
+
         # 選択されているオブジェクトに対してループ処理
         for obj in selected_objects:
             # オブジェクトをひとつひとつアクティブにする
@@ -248,8 +251,11 @@ class MESH_OT_process_road_polygon(bpy.types.Operator):
             # オブジェクトモードに戻す
             bpy.ops.object.mode_set(mode='OBJECT')
 
-        # お知らせメッセージ表示
-        self.report({'INFO'}, "道路ポリゴンの処理が完了しました！")
+        # お知らせメッセージ表示(スケールが適用されていないときは警告)
+        if scaled_objects:
+            self.report({'WARNING'}, f"スケールが適用されていません（{', '.join(scaled_objects)}）。押し出しの厚みがスケールの分だけ変わっています。元に戻して、Cmd-A でスケールを適用してから実行してください。")
+        else:
+            self.report({'INFO'}, "道路ポリゴンの処理が完了しました！")
 
         # 正常終了
         return {'FINISHED'}

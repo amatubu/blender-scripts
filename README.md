@@ -1,0 +1,44 @@
+# blender-scripts
+
+地形の3Dプリント模型を作るための Blender のアドオンとスクリプトです。
+[QGIS-scripts](https://github.com/amatubu/QGIS-scripts) で作った地形の GeoTIFF と川・池・湖・海・鉄道の Shapefile を BlenderGIS で読み込み、厚みをつけてパーツごとの STL に書き出します。
+
+Blender 5.2 と BlenderGIS を使っています。
+
+## terrain_addon.py (地形・地図データ処理統合ツール)
+
+3D ビューのサイドバー(N パネル)の「地形ツール」タブにボタンを追加するアドオンです。
+「編集」→「プリファレンス」→「アドオン」→「ディスクからインストール」で `terrain_addon.py` を選んで有効にします。
+
+| ボタン | 内容 |
+|---|---|
+| 底面をフラット化して面を張る | 地形メッシュの外周を下に押し出し、指定した高さで平らにして底面を張る。3D カーソルの Z が 0 以外のときは、その高さを底面に使う |
+| 川・池・湖海の処理 | 面を三角形にし、下に押し出して厚みをつけ、全体を指定した幅だけ下げる |
+| 道路の処理 | 面を三角形にし、法線方向(上)に押し出して厚みをつける。鉄道にも使う |
+
+Z 方向に拡大(高さ強調)したオブジェクトは、厚みづけの前に Cmd-A →「スケール」でスケールを適用してください。
+法線方向の押し出しはオブジェクトのスケールの影響を受け、Z を 2 倍にしたままだと厚みも 2 倍になります。
+「道路の処理」は、スケールが適用されていないオブジェクトがあると警告を出します。
+
+## terrain_batch.py (一括処理)
+
+QGIS-scripts の一括処理(terrain_batch)の出力フォルダを読み込み、厚みづけから STL の書き出しまでを実行します。
+
+```bash
+/Applications/Blender.app/Contents/MacOS/Blender -b --python terrain_batch.py -- /path/to/out/params.json
+```
+
+`params.json` と同じフォルダにある `body.tif` と各 Shapefile を読み込み、次の処理をします。値はすべて `params.json`(Excel のセルから読んだ値)を使います。`params.json` の内容は [QGIS-scripts の README](https://github.com/amatubu/QGIS-scripts#paramsjson) を参照してください。
+
+| パーツ | 読み込む高さ | 処理 |
+|---|---|---|
+| body(地形) | ラスタの値 | 底面を `base_z` (m)で平らにする |
+| river(川) | Z 値 | Z方向に `river_lower` (m)下げて、`river_extrude` (m)下に押し出す |
+| pond(池) | `alti_set` 属性 | Z方向に `pond_lower` (m)下げて、`pond_extrude` (m)下に押し出す |
+| lake(湖) | 湖面標高 `lake.surface` | Z方向に `lake_lower` (m)下げて、`lake_extrude` (m)下に押し出す |
+| sea(海) | 0 | Z方向に `sea_lower` (m)下げて、`sea_extrude` (m)下に押し出す |
+| railway_black / railway_white(鉄道) | Z 値 | 法線方向に `railway_extrude` (m)上に押し出す |
+
+- 読み込んだ直後に高さ強調(`height_scale`)をメッシュに焼き込むので、どのパーツも指定した値がそのまま厚みになります。
+- 同じフォルダに、パーツごとの STL(書き出しスケール `export_scale`)と、確認用の `terrain.blend` を書き出します。
+- BlenderGIS と terrain_addon を有効にしておく必要があります。BlenderGIS の定義済み座標系に、QGIS で処理した座標系(例: EPSG:6679)を登録しておいてください。
