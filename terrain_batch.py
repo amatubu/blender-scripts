@@ -8,11 +8,16 @@
 #   BlenderGIS と terrain_addon(地形・地図データ処理統合ツール)を有効にしておくこと。
 
 # 必要なライブラリの読み込み
+import glob
 import json
 import os
+import struct
 import sys
+import zipfile
+from xml.sax.saxutils import quoteattr
 import bmesh
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
@@ -142,3 +147,145 @@ for obj in objects:
     )
     print(f'{obj.name}.stl: 頂点 {len(obj.data.vertices)}')
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, 'terrain.blend'))
+
+
+# 5. Bambu Studio の 3MF にまとめる(params.json に 3mf.file があるとき)
+#   パーツを 1 つのオブジェクトにまとめ、3mf.filament のフィラメント番号を割り当てる。湖・海はモディファイアにする
+#   3mf.credit の出典表記は、底面に裏返しの文字のモディファイアとして入れる(1〜3行。1行は中央、2行は上下、3行は上・中央・下)
+#   3mf.template の 3MF があれば、プリンタ・フィラメントの設定(project_settings.config)をコピーする
+CREDIT_SIZE = 9 * 1.65   # Bambu Studio の文字のサイズ 9 と同じ大きさにする
+CREDIT_PITCH = 12        # 行の間隔(mm)
+CREDIT_DEPTH = 0.3       # 底面からの深さ(mm)
+MODIFIERS = ('lake', 'sea')
+
+
+# メッシュを 3MF の頂点・三角形の XML にする(matrix で mm の座標にする。裏返しのときは三角形の向きを戻す)
+def mesh_xml(mesh, matrix):
+    mesh.calc_loop_triangles()
+    co = np.empty(len(mesh.vertices) * 3)
+    mesh.vertices.foreach_get('co', co)
+    co = co.reshape(-1, 3) @ np.array(matrix.to_3x3()).T + np.array(matrix.translation)
+    tri = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int64)
+    mesh.loop_triangles.foreach_get('vertices', tri)
+    tri = tri.reshape(-1, 3)
+    if matrix.determinant() < 0:
+        tri = tri[:, ::-1]
+    return ('<mesh><vertices>\n'
+            + '\n'.join(f'<vertex x="{x:.5f}" y="{y:.5f}" z="{z:.5f}"/>' for x, y, z in co.tolist())
+            + '\n</vertices><triangles>\n'
+            + '\n'.join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in tri.tolist())
+            + '\n</triangles></mesh>')
+
+
+# TTC(複数のフォントをまとめたファイル)から index 番目のフォントを取り出して out_path に書き出す
+#   Blender は TTC の最初のフォントしか読めないため。テーブルはそのまま並べ直し、位置だけ書き換える
+def ttc_font(path, index, out_path):
+    with open(path, 'rb') as f:
+        data = f.read()
+    offset = struct.unpack_from('>I', data, 12 + 4 * index)[0]
+    count = struct.unpack_from('>H', data, offset + 4)[0]
+    tables = [struct.unpack_from('>4sIII', data, offset + 12 + 16 * i) for i in range(count)]
+    directory = data[offset:offset + 12]
+    body = b''
+    for tag, checksum, start, length in tables:
+        directory += struct.pack('>4sIII', tag, checksum, 12 + 16 * count + len(body), length)
+        body += data[start:start + length] + b'\0' * (-length % 4)
+    with open(out_path, 'wb') as f:
+        f.write(directory + body)
+
+
+# 出典表記の1行を、底面の中心から y (mm)ずらした位置に裏返しで置く文字のメッシュにする
+def credit_mesh(text, font, y):
+    curve = bpy.data.curves.new('credit', 'FONT')
+    curve.body = text
+    curve.font = font
+    curve.size = CREDIT_SIZE
+    curve.align_x = 'CENTER'
+    curve.align_y = 'CENTER'
+    curve.extrude = CREDIT_DEPTH / 2
+    obj = bpy.data.objects.new('credit', curve)
+    scene.collection.objects.link(obj)
+    bm = bmesh.new()
+    bm.from_mesh(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh())
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-4)
+    # 文字によっては中の穴の側面が裏向きになり、スライサーが穴を埋めてしまうので、面の向きを外向きに揃える
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    mesh = bpy.data.meshes.new('credit')
+    bm.to_mesh(mesh)
+    bm.free()
+    # 下から見て読めるように左右を反転し、底面(z = 0)から CREDIT_DEPTH の深さまでに置く(少しだけ底面の外に出す)
+    return mesh, Matrix.Translation((0, y, CREDIT_DEPTH / 2 - 0.01)) @ Matrix.Diagonal((-1, 1, 1, 1))
+
+
+if '3mf.file' in params:
+    path_3mf = os.path.join(out_dir, params['3mf.file'])
+    template = params.get('3mf.template')
+    if template and os.path.abspath(template) == os.path.abspath(path_3mf):
+        raise RuntimeError('3mf.file と 3mf.template に同じファイルは指定できません。')
+    settings = None
+    bed = (128, 128)
+    if template:
+        with zipfile.ZipFile(template) as z:
+            settings = z.read('Metadata/project_settings.config')
+        area = [tuple(map(float, p.split('x'))) for p in json.loads(settings)['printable_area']]
+        bed = (sum(p[0] for p in area) / len(area), sum(p[1] for p in area) / len(area))
+    filament = params.get('3mf.filament', {})
+    scale = params['blender.export_scale']
+
+    # 地形の底面の中心を 3MF のオブジェクトの原点にする
+    corners = [body.matrix_world @ Vector(c) for c in body.bound_box]
+    origin = Vector(((min(c.x for c in corners) + max(c.x for c in corners)) / 2,
+                     (min(c.y for c in corners) + max(c.y for c in corners)) / 2,
+                     min(c.z for c in corners))) * scale
+    to_mm = Matrix.Translation(-origin) @ Matrix.Scale(scale, 4)
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    parts = [(obj.name, obj.evaluated_get(depsgraph).to_mesh(), to_mm @ obj.matrix_world,
+              'modifier_part' if obj.name in MODIFIERS else 'normal_part', filament.get(obj.name, 1))
+             for obj in objects]
+    parts.sort(key=lambda p: p[3] == 'modifier_part')
+
+    lines = [line for line in params.get('3mf.credit', '').splitlines() if line.strip()]
+    if lines:
+        # 標準は Toppan Bunkyu Gothic の Regular(TTC の 2 番目。最初の Demibold は文字の中が埋まるものがある)
+        fonts = glob.glob(params.get('3mf.credit_font', '/System/Library/AssetsV2/*/*/AssetData/ToppanBunkyuGothicPr6N.ttc'))
+        if not fonts:
+            raise RuntimeError('出典表記のフォントが見つかりません。3mf.credit_font にフォントのファイルを指定してください。')
+        font_path = fonts[0]
+        if font_path.lower().endswith('.ttc'):
+            font_path = os.path.join(out_dir, 'work', 'credit_font.otf')
+            ttc_font(fonts[0], 0 if '3mf.credit_font' in params else 1, font_path)
+        font = bpy.data.fonts.load(font_path)
+        ys = [0] if len(lines) == 1 else [CREDIT_PITCH, -CREDIT_PITCH] if len(lines) == 2 else [CREDIT_PITCH * ((len(lines) - 1) / 2 - i) for i in range(len(lines))]
+        for line, y in zip(lines, ys):
+            mesh, matrix = credit_mesh(line, font, y)
+            parts.append((line, mesh, matrix, 'modifier_part', params.get('3mf.credit_filament', 1)))
+
+    name = os.path.splitext(params['3mf.file'])[0]
+    oid = len(parts) + 1
+    objects_xml = ''.join(f'<object id="{i}" type="model">{mesh_xml(mesh, matrix)}</object>\n' for i, (_, mesh, matrix, _, _) in enumerate(parts, 1))
+    components = ''.join(f'<component p:path="/3D/Objects/object_1.model" objectid="{i}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>' for i in range(1, oid))
+    head = ('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+            'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">\n')
+    model = (head + '<metadata name="Application">BambuStudio-02.08.02.61</metadata>\n<metadata name="BambuStudio:3mfVersion">1</metadata>\n'
+             f'<resources><object id="{oid}" type="model"><components>{components}</components></object></resources>\n'
+             f'<build><item objectid="{oid}" transform="1 0 0 0 1 0 0 0 1 {bed[0]} {bed[1]} 0" printable="1"/></build>\n</model>\n')
+    config = (f'<?xml version="1.0" encoding="UTF-8"?>\n<config>\n<object id="{oid}">\n<metadata key="name" value={quoteattr(name)}/>\n<metadata key="extruder" value="1"/>\n'
+              + ''.join(f'<part id="{i}" subtype="{subtype}">\n<metadata key="name" value={quoteattr(part_name)}/>\n'
+                        f'<metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n<metadata key="extruder" value="{extruder}"/>\n</part>\n'
+                        for i, (part_name, _, _, subtype, extruder) in enumerate(parts, 1))
+              + f'</object>\n<plate>\n<metadata key="plater_id" value="1"/>\n<metadata key="plater_name" value=""/>\n<metadata key="locked" value="false"/>\n'
+              f'<model_instance>\n<metadata key="object_id" value="{oid}"/>\n<metadata key="instance_id" value="0"/>\n<metadata key="identify_id" value="1"/>\n</model_instance>\n</plate>\n</config>\n')
+    with zipfile.ZipFile(path_3mf, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n'
+                   '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n</Types>\n')
+        z.writestr('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
+                   '<Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n</Relationships>\n')
+        z.writestr('3D/_rels/3dmodel.model.rels', '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
+                   '<Relationship Target="/3D/Objects/object_1.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n</Relationships>\n')
+        z.writestr('3D/3dmodel.model', model)
+        z.writestr('3D/Objects/object_1.model', head + '<metadata name="BambuStudio:3mfVersion">1</metadata>\n<resources>\n' + objects_xml + '</resources>\n<build/>\n</model>\n')
+        z.writestr('Metadata/model_settings.config', config)
+        if settings:
+            z.writestr('Metadata/project_settings.config', settings)
+    print(f'{params["3mf.file"]}: パーツ {len(parts)}')
