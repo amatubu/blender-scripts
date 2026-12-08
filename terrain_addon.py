@@ -2,7 +2,7 @@
 bl_info = {
     "name": "地形・地図データ処理統合ツール",
     "author": "User",
-    "version": (1, 27),
+    "version": (1, 28),
     "blender": (5, 2, 0),
     "location": "View3D > Sidebar > 地形ツール",
     "description": "底面処理、水系・道路（手動Eキー完全同期版）の加工ツール",
@@ -13,6 +13,37 @@ bl_info = {
 import bpy
 import bmesh
 from mathutils.geometry import delaunay_2d_cdt
+
+# 読み込んだポリゴンの輪郭から、制約付きドロネー分割で三角形の面を張り直す(高さは元の頂点の値を使う)
+#   穴あきポリゴン(島のある湖、中州のある川など)は BlenderGIS で読み込むと穴まで面が張られる
+#   頂点の多い複雑なポリゴン(広い範囲の道路など)は、Blender の三角面化だとポリゴンの外まで面が張られることがある
+def refill_faces(mesh):
+    # 穴を分割済みのポリゴンもそのまま張り直せる(継ぎ目の頂点はつながる)
+    # 元の頂点の座標(x, y, z)を控えておく(このあとメッシュを空にするため)
+    co = [v.co.copy() for v in mesh.vertices]
+    # 制約付きドロネー分割
+    #   「制約」は三角形の辺として必ず残す線のことで、ここでは岸の線と島・中州の輪郭
+    #   第1引数: 頂点(高さを外して x, y だけ。分割は平面図の上で行う)
+    #   第2引数: 制約にする辺(今回は使わない)
+    #   第3引数: 制約にする面 = BlenderGIS が張った面(外周の面と、そこに重なる島の面)の輪郭
+    #   第4引数: 出力の種類。3 は入力の面の内側の三角形だけを返し、穴を検出して捨てる
+    #            (外周の面と島の面が重なるところが穴になる)
+    #   第5引数: この距離より近い頂点は同じ点とみなす(分割済みのポリゴンの継ぎ目の頂点がつながる)
+    # 戻り値: verts = 分割後の頂点(x, y)、faces = 三角形の面、
+    #         orig = 分割後の頂点ごとに、もとになった元の頂点の番号のリスト
+    #               (ふつうは [5] のように1つ。重なっていた頂点がまとまると [2, 3] のように複数、
+    #                輪郭どうしの交点のように元の頂点がない点は [])
+    #         _ = 使わない値(辺など)
+    verts, _, faces, orig, _, _ = delaunay_2d_cdt([c.to_2d() for c in co], [], [list(p.vertices) for p in mesh.polygons], 3, 1e-6)
+    # 分割した結果でメッシュを作り直す
+    #   x, y は分割後の位置、z は元の頂点の高さ(orig の最初の番号 o[0] の頂点の z)を戻す
+    #   まとまった頂点はもともと同じ位置なので、どれの高さを使ってもよい
+    #   元の頂点がない点(o が空)は 0.0 にする
+    #   2番目の [] は辺のリスト(面から自動で作られるので空)
+    mesh.clear_geometry()
+    mesh.from_pydata([(v.x, v.y, co[o[0]].z if o else 0.0) for v, o in zip(verts, orig)], [], faces)
+    mesh.update()
+
 
 # --- 1. 底面の押し出し・フラット化 ---
 class MESH_OT_bottom_extrude_flatten(bpy.types.Operator):
@@ -146,35 +177,10 @@ class MESH_OT_process_water_polygon(bpy.types.Operator):
 
         # メッシュオブジェクトが選択されているかどうか
         if obj and obj.type == 'MESH':
-            # 穴あきポリゴン(島のある湖、中州のある川など)は BlenderGIS で読み込むと穴まで面が張られるので、
-            # 輪郭から制約付きドロネー分割(穴を検出するモード)で三角形の面を張り直す。高さは元の頂点の値を使う
-            # 穴を分割済みのポリゴンもそのまま張り直せる(継ぎ目の頂点はつながる)
+            # 穴あきポリゴン(島のある湖、中州のある川など)の穴を空けて、三角形の面を張り直す
             bpy.ops.object.mode_set(mode='OBJECT')
+            refill_faces(obj.data)
             mesh = obj.data
-            # 元の頂点の座標(x, y, z)を控えておく(このあとメッシュを空にするため)
-            co = [v.co.copy() for v in mesh.vertices]
-            # 制約付きドロネー分割
-            #   「制約」は三角形の辺として必ず残す線のことで、ここでは岸の線と島・中州の輪郭
-            #   第1引数: 頂点(高さを外して x, y だけ。分割は平面図の上で行う)
-            #   第2引数: 制約にする辺(今回は使わない)
-            #   第3引数: 制約にする面 = BlenderGIS が張った面(外周の面と、そこに重なる島の面)の輪郭
-            #   第4引数: 出力の種類。3 は入力の面の内側の三角形だけを返し、穴を検出して捨てる
-            #            (外周の面と島の面が重なるところが穴になる)
-            #   第5引数: この距離より近い頂点は同じ点とみなす(分割済みのポリゴンの継ぎ目の頂点がつながる)
-            # 戻り値: verts = 分割後の頂点(x, y)、faces = 三角形の面、
-            #         orig = 分割後の頂点ごとに、もとになった元の頂点の番号のリスト
-            #               (ふつうは [5] のように1つ。重なっていた頂点がまとまると [2, 3] のように複数、
-            #                輪郭どうしの交点のように元の頂点がない点は [])
-            #         _ = 使わない値(辺など)
-            verts, _, faces, orig, _, _ = delaunay_2d_cdt([c.to_2d() for c in co], [], [list(p.vertices) for p in mesh.polygons], 3, 1e-6)
-            # 分割した結果でメッシュを作り直す
-            #   x, y は分割後の位置、z は元の頂点の高さ(orig の最初の番号 o[0] の頂点の z)を戻す
-            #   まとまった頂点はもともと同じ位置なので、どれの高さを使ってもよい
-            #   元の頂点がない点(o が空)は 0.0 にする
-            #   2番目の [] は辺のリスト(面から自動で作られるので空)
-            mesh.clear_geometry()
-            mesh.from_pydata([(v.x, v.y, co[o[0]].z if o else 0.0) for v, o in zip(verts, orig)], [], faces)
-            mesh.update()
 
             # 編集モードに切り替え、面選択モードですべての面を選択
             bpy.ops.object.mode_set(mode='EDIT')
@@ -250,17 +256,15 @@ class MESH_OT_process_road_polygon(bpy.types.Operator):
             # オブジェクトをひとつひとつアクティブにする
             context.view_layer.objects.active = obj
 
-            # 編集モードへ
-            bpy.ops.object.mode_set(mode='EDIT')
+            # 1. 三角形の面を張り直す(Cmd-T の三角面化は、複雑なポリゴンだと外まで面が張られることがある)
+            bpy.ops.object.mode_set(mode='OBJECT')
+            refill_faces(obj.data)
 
-            # 1. 面選択モードにして全選択
+            # 2. 編集モードで、面選択モードにして全選択
             #    キーボード操作の A に相当
+            bpy.ops.object.mode_set(mode='EDIT')
             bpy.ops.mesh.select_mode(type='FACE')
             bpy.ops.mesh.select_all(action='SELECT')
-
-            # 2. 三角面化
-            #    キーボード操作の Cmd-T に相当
-            bpy.ops.mesh.quads_convert_to_tris(quad_method='BEAUTY', ngon_method='BEAUTY')
 
             # 3. 法線に沿って面を押し出し
             #    メニューの「法線に沿って面を押し出し」に相当
