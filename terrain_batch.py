@@ -137,6 +137,23 @@ for name in params['parts']:
         bpy.ops.mesh.process_road_polygon(extrude_dist=params[f'blender.{name.split("_")[0]}_extrude'])
     objects.append(obj)
 
+# 3. パーツを地形の外形で切りそろえる
+#   斜面で法線方向に押し出した道路や、範囲の端までの川が地形の側面から出ると、下に支えのない張り出しになるため
+corners = [body.matrix_world @ Vector(c) for c in body.bound_box]
+sides = [((min(c.x for c in corners), 0, 0), (-1, 0, 0)), ((max(c.x for c in corners), 0, 0), (1, 0, 0)),
+         ((0, min(c.y for c in corners), 0), (0, -1, 0)), ((0, max(c.y for c in corners), 0), (0, 1, 0))]
+for obj in objects[1:]:
+    to_local = obj.matrix_world.inverted()
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    for co, no in sides:
+        cut = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], dist=1e-4,
+                                     plane_co=to_local @ Vector(co), plane_no=to_local.to_3x3() @ Vector(no), clear_outer=True)['geom_cut']
+        bmesh.ops.holes_fill(bm, edges=[e for e in cut if isinstance(e, bmesh.types.BMEdge) and e.is_valid and e.is_boundary])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(obj.data)
+    bm.free()
+
 # 4. パーツごとに STL を書き出し、確認用に blend ファイルも保存する
 for obj in objects:
     select(obj)
