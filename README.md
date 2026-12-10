@@ -48,7 +48,7 @@ QGIS-scripts の一括処理(terrain_batch)の出力フォルダを読み込み�
 - 同じフォルダに、パーツごとの STL(書き出しスケール `export_scale`)と、確認用の `terrain.blend` を書き出します。
 - `params.json` に `3mf.file` があるときは、パーツを 1 つのオブジェクトにまとめた Bambu Studio の 3MF も書き出します。
   - パーツごとに `3mf.filament` のフィラメント番号を割り当てます(書かないパーツは 1)。lake・sea はモディファイアにします。
-  - `3mf.credit` の出典表記は、底面に下から読める向きで、深さ 0.3 mm の文字のモディファイア(フィラメント `3mf.credit_filament`)として入れます。1行は中央、2行は中央の上下、3行は上・中央・下に、12 mm 間隔で置きます。
+  - `3mf.credit` の出典表記は、底面に下から読める向きで、深さ 0.3 mm の文字のモディファイア(フィラメント `3mf.credit_filament`)として入れます。文字のサイズは `3mf.credit_size`(Bambu Studio の文字のサイズ。標準 9)です。1行は中央、2行は中央の上下、3行は上・中央・下に、サイズ 9 のとき 12 mm 間隔で置きます。
   - フォントは macOS の「Toppan Bunkyu Gothic」の Regular です。ほかのフォントは `3mf.credit_font` にファイルのパスを書きます(`*` が使えます。TTC は最初のフォントを使います)。
   - `3mf.template` の 3MF から、プリンタ・フィラメントの設定をコピーします。
 - BlenderGIS と terrain_addon を有効にしておく必要があります。BlenderGIS の定義済み座標系に、QGIS で処理した座標系(例: EPSG:6679)を登録しておいてください。

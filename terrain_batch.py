@@ -153,8 +153,9 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, 'terrain.blend'))
 #   パーツを 1 つのオブジェクトにまとめ、3mf.filament のフィラメント番号を割り当てる。湖・海はモディファイアにする
 #   3mf.credit の出典表記は、底面に裏返しの文字のモディファイアとして入れる(1〜3行。1行は中央、2行は上下、3行は上・中央・下)
 #   3mf.template の 3MF があれば、プリンタ・フィラメントの設定(project_settings.config)をコピーする
-CREDIT_SIZE = 9 * 1.65   # Bambu Studio の文字のサイズ 9 と同じ大きさにする
-CREDIT_PITCH = 12        # 行の間隔(mm)
+#   3mf.credit_size は Bambu Studio の文字のサイズ(標準 9)。行の間隔も同じ比率で変える
+CREDIT_SIZE = 9          # Bambu Studio の文字のサイズ。1.65 倍すると Blender の文字の大きさになる
+CREDIT_PITCH = 12        # 文字のサイズが 9 のときの行の間隔(mm)
 CREDIT_DEPTH = 0.3       # 底面からの深さ(mm)
 MODIFIERS = ('lake', 'sea')
 
@@ -195,11 +196,11 @@ def ttc_font(path, index, out_path):
 
 
 # 出典表記の1行を、底面の中心から y (mm)ずらした位置に裏返しで置く文字のメッシュにする
-def credit_mesh(text, font, y):
+def credit_mesh(text, font, y, size):
     curve = bpy.data.curves.new('credit', 'FONT')
     curve.body = text
     curve.font = font
-    curve.size = CREDIT_SIZE
+    curve.size = size * 1.65
     curve.align_x = 'CENTER'
     curve.align_y = 'CENTER'
     curve.extrude = CREDIT_DEPTH / 2
@@ -255,9 +256,11 @@ if '3mf.file' in params:
             font_path = os.path.join(out_dir, 'work', 'credit_font.otf')
             ttc_font(fonts[0], 0 if '3mf.credit_font' in params else 1, font_path)
         font = bpy.data.fonts.load(font_path)
-        ys = [0] if len(lines) == 1 else [CREDIT_PITCH, -CREDIT_PITCH] if len(lines) == 2 else [CREDIT_PITCH * ((len(lines) - 1) / 2 - i) for i in range(len(lines))]
+        size = params.get('3mf.credit_size', CREDIT_SIZE)
+        pitch = CREDIT_PITCH * size / CREDIT_SIZE
+        ys = [0] if len(lines) == 1 else [pitch, -pitch] if len(lines) == 2 else [pitch * ((len(lines) - 1) / 2 - i) for i in range(len(lines))]
         for line, y in zip(lines, ys):
-            mesh, matrix = credit_mesh(line, font, y)
+            mesh, matrix = credit_mesh(line, font, y, size)
             parts.append((line, mesh, matrix, 'modifier_part', params.get('3mf.credit_filament', 1)))
 
     name = os.path.splitext(params['3mf.file'])[0]
