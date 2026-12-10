@@ -135,6 +135,12 @@ for name in params['parts']:
     else:
         # railway_black と railway_white は railway_extrude を使う
         bpy.ops.mesh.process_road_polygon(extrude_dist=params[f'blender.{name.split("_")[0]}_extrude'])
+        # 地形より上にある底面(QGIS で上げた橋)は地形まで下ろして、橋の下を埋める
+        #   押し出しで頂点は倍になり、前半が元の面(底面)の頂点
+        for v in obj.data.vertices[:len(obj.data.vertices) // 2]:
+            hit = ground.ray_cast(obj.matrix_world @ v.co + Vector((0, 0, 10000)), Vector((0, 0, -1)))[0]
+            if hit is not None:
+                v.co.z = min(v.co.z, (obj.matrix_world.inverted() @ hit).z)
     objects.append(obj)
 
 # 3. パーツを地形の外形で切りそろえる

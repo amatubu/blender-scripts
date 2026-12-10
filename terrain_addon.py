@@ -42,6 +42,10 @@ def refill_faces(mesh):
     #   2番目の [] は辺のリスト(面から自動で作られるので空)
     mesh.clear_geometry()
     mesh.from_pydata([(v.x, v.y, co[o[0]].z if o else 0.0) for v, o in zip(verts, orig)], [], faces)
+    # 分割した三角形には下向きのものが混じることがあり、そのまま法線方向に押し出すと厚みが地形の中へ向くので、上向きにそろえる
+    for p in mesh.polygons:
+        if p.normal.z < 0:
+            p.flip()
     mesh.update()
 
 
