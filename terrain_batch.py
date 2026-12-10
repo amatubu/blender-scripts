@@ -161,7 +161,7 @@ for obj in objects[1:]:
     bm.to_mesh(obj.data)
     bm.free()
 
-# 色分け: QGIS の color_<値>.shp を、地表に沿った薄い皮(上は地表の color.top mm 上、下は color.depth mm 下)にする
+# 色分け: QGIS の color_<番号>.shp(color.classes の順)を、地表に沿った薄い皮(上は地表の color.top mm 上、下は color.depth mm 下)にする
 #   3MF ではモディファイアにする。急な斜面でも横に厚みが残るよう、下はまわりのセル(3x3)のいちばん低い地表から測り、
 #   底面に色が出ないよう、底面から color.floor mm より下には下げない
 COLOR_PREFIX = '色_'
@@ -186,8 +186,8 @@ if 'color.classes' in params:
                 + grid[j + 1, i] * (1 - tx) * ty + grid[j + 1, i + 1] * tx * ty)
 
     grid_points = [Vector((x, y)) for y in ys for x in xs]
-    for c in params['color.classes']:
-        shp = import_shp(f'color_{c["value"]}', elevSource='NONE')
+    for number, c in enumerate(params['color.classes'], 1):
+        shp = import_shp(f'color_{number}', elevSource='NONE')
         outline = [(shp.matrix_world @ v.co).to_2d() for v in shp.data.vertices]
         # 地形の格子点も入れて分割し、皮が地表に沿うようにする(出力の種類 3 は、ポリゴンの内側の三角形だけ)
         verts, _, faces, _, _, _ = delaunay_2d_cdt(outline + grid_points, [], [list(p.vertices) for p in shp.data.polygons], 3, 1e-4)
