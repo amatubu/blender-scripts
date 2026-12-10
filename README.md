@@ -46,10 +46,12 @@ QGIS-scripts の一括処理(terrain_batch)の出力フォルダを読み込み�
 
 - 読み込んだ直後に高さ強調(`height_scale`)をメッシュに焼き込むので、どのパーツも指定した値がそのまま厚みになります。
 - 地形以外のパーツは、地形の外形(XY)で切りそろえます。斜面で押し出した道路などが側面から出て、支えのない張り出しになるのを防ぎます。
+- `color.classes` があるときは、`color_<値>.shp` を地形の格子点を入れて分割し、地表の `color.top` mm 上から `color.depth` mm 下までの皮(名前は「色_」+ name)にします。下はまわり 3×3 のセルのいちばん低い地表から測り、底面から `color.floor` mm より下には下げません。3MF ではフィラメント `filament` のモディファイアにします。
 - 同じフォルダに、パーツごとの STL(書き出しスケール `export_scale`)と、確認用の `terrain.blend` を書き出します。
 - `params.json` に `3mf.file` があるときは、パーツを 1 つのオブジェクトにまとめた Bambu Studio の 3MF も書き出します。
   - パーツごとに `3mf.filament` のフィラメント番号を割り当てます(書かないパーツは 1)。lake・sea はモディファイアにします。
   - `3mf.credit` の出典表記は、底面に下から読める向きで、深さ 0.3 mm の文字のモディファイア(フィラメント `3mf.credit_filament`)として入れます。文字のサイズは `3mf.credit_size`(Bambu Studio の文字のサイズ。標準 9)です。1行は中央、2行は中央の上下、3行は上・中央・下に、サイズ 9 のとき 12 mm 間隔で置きます。
   - フォントは macOS の「Toppan Bunkyu Gothic」の Regular です。ほかのフォントは `3mf.credit_font` にファイルのパスを書きます(`*` が使えます。TTC は最初のフォントを使います)。
   - `3mf.template` の 3MF から、プリンタ・フィラメントの設定をコピーします。
+  - `3mf.side_text` の文字は、側面に深さ `3mf.side_depth`(標準 0.2 mm)で彫る負のパーツにします。フォントは Arial Black で、ほかのフォントは `3mf.side_font` に書きます。
 - BlenderGIS と terrain_addon を有効にしておく必要があります。BlenderGIS の定義済み座標系に、QGIS で処理した座標系(例: EPSG:6679)を登録しておいてください。

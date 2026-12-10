@@ -20,6 +20,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.geometry import delaunay_2d_cdt
 
 # params.json の読み込み
 params_path = os.path.abspath(sys.argv[sys.argv.index('--') + 1])
@@ -160,6 +161,57 @@ for obj in objects[1:]:
     bm.to_mesh(obj.data)
     bm.free()
 
+# 色分け: QGIS の color_<値>.shp を、地表に沿った薄い皮(上は地表の color.top mm 上、下は color.depth mm 下)にする
+#   3MF ではモディファイアにする。急な斜面でも横に厚みが残るよう、下はまわりのセル(3x3)のいちばん低い地表から測り、
+#   底面に色が出ないよう、底面から color.floor mm より下には下げない
+COLOR_PREFIX = '色_'
+color_filament = {}
+if 'color.classes' in params:
+    mm = 1 / params['blender.export_scale']
+    co = np.array([(body.matrix_world @ v.co)[:] for v in body.data.vertices])
+    xs, ys = np.unique(co[:, 0].round(3)), np.unique(co[:, 1].round(3))
+    top = np.full((len(ys), len(xs)), -np.inf)
+    np.maximum.at(top, (np.searchsorted(ys, co[:, 1].round(3)), np.searchsorted(xs, co[:, 0].round(3))), co[:, 2])
+    padded = np.pad(top, 1, mode='edge')
+    lowest = np.min([padded[1 + dj:1 + dj + len(ys), 1 + di:1 + di + len(xs)] for dj in (-1, 0, 1) for di in (-1, 0, 1)], 0)
+    floor = np.minimum(np.maximum(lowest - params['color.depth'] * mm, co[:, 2].min() + params['color.floor'] * mm), top - 0.05 * mm)
+    step = xs[1] - xs[0]
+
+    def surface(grid, p):
+        fx = np.clip((p[:, 0] - xs[0]) / step, 0, len(xs) - 1.0001)
+        fy = np.clip((p[:, 1] - ys[0]) / step, 0, len(ys) - 1.0001)
+        i, j = fx.astype(int), fy.astype(int)
+        tx, ty = fx - i, fy - j
+        return (grid[j, i] * (1 - tx) * (1 - ty) + grid[j, i + 1] * tx * (1 - ty)
+                + grid[j + 1, i] * (1 - tx) * ty + grid[j + 1, i + 1] * tx * ty)
+
+    grid_points = [Vector((x, y)) for y in ys for x in xs]
+    for c in params['color.classes']:
+        shp = import_shp(f'color_{c["value"]}', elevSource='NONE')
+        outline = [(shp.matrix_world @ v.co).to_2d() for v in shp.data.vertices]
+        # 地形の格子点も入れて分割し、皮が地表に沿うようにする(出力の種類 3 は、ポリゴンの内側の三角形だけ)
+        verts, _, faces, _, _, _ = delaunay_2d_cdt(outline + grid_points, [], [list(p.vertices) for p in shp.data.polygons], 3, 1e-4)
+        bpy.data.objects.remove(shp)
+        used = sorted({i for f in faces for i in f})
+        index = {v: k for k, v in enumerate(used)}
+        p = np.array([verts[i][:] for i in used])
+        tris = []
+        for f in faces:
+            a, b, c3 = (index[i] for i in f)
+            area = (p[b, 0] - p[a, 0]) * (p[c3, 1] - p[a, 1]) - (p[b, 1] - p[a, 1]) * (p[c3, 0] - p[a, 0])
+            tris.append((a, b, c3) if area > 0 else (a, c3, b))
+        nv = len(p)
+        directed = {(t[k], t[(k + 1) % 3]) for t in tris for k in range(3)}
+        walls = [(a, b) for a, b in directed if (b, a) not in directed]
+        mesh = bpy.data.meshes.new(c['name'])
+        mesh.from_pydata(np.vstack([np.c_[p, surface(top, p) + params['color.top'] * mm], np.c_[p, surface(floor, p)]]).tolist(), [],
+                         tris + [(a + nv, c3 + nv, b + nv) for a, b, c3 in tris]
+                         + [(a + nv, b + nv, b, a) for a, b in walls])
+        obj = bpy.data.objects.new(COLOR_PREFIX + c['name'], mesh)
+        scene.collection.objects.link(obj)
+        objects.append(obj)
+        color_filament[obj.name] = c['filament']
+
 # 4. パーツごとに STL を書き出し、確認用に blend ファイルも保存する
 for obj in objects:
     select(obj)
@@ -180,6 +232,10 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, 'terrain.blend'))
 CREDIT_SIZE = 9          # Bambu Studio の文字のサイズ。1.65 倍すると Blender の文字の大きさになる
 CREDIT_PITCH = 12        # 文字のサイズが 9 のときの行の間隔(mm)
 CREDIT_DEPTH = 0.3       # 底面からの深さ(mm)
+#   3mf.side_text の文字は、側面に彫る負のパーツにする([{text, side, size, x, z}]。side は west・east・south・north、
+#   size は文字の高さ、x は外から見て側面の中央から右へのずれ、z は底面から文字の中心までの高さ(mm))
+SIDE_FONT = '/System/Library/Fonts/Supplemental/Arial Black.ttf'
+SIDE_OUT = 0.3           # 側面の外にはみ出させる幅(mm。確実に彫るため)
 MODIFIERS = ('lake', 'sea')
 
 
@@ -241,6 +297,31 @@ def credit_mesh(text, font, y, size):
     return mesh, Matrix.Translation((0, y, CREDIT_DEPTH / 2 - 0.01)) @ Matrix.Diagonal((-1, 1, 1, 1))
 
 
+# 側面に彫る文字のメッシュ(mm)。right は外から見て文字の右向き、wall は側面の中央の点
+def side_text_mesh(text, font, size, depth, right, wall):
+    curve = bpy.data.curves.new('side', 'FONT')
+    curve.body = text
+    curve.font = font
+    curve.extrude = (depth + SIDE_OUT) / 2
+    obj = bpy.data.objects.new('side', curve)
+    scene.collection.objects.link(obj)
+    bm = bmesh.new()
+    bm.from_mesh(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh())
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-4)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    lo = Vector([min(v.co[k] for v in bm.verts) for k in range(2)])
+    hi = Vector([max(v.co[k] for v in bm.verts) for k in range(2)])
+    mesh = bpy.data.meshes.new('side')
+    bm.to_mesh(mesh)
+    bm.free()
+    # 文字全体の高さを size にそろえ、外向き(right × 上)に SIDE_OUT、内向きに depth の厚みで側面に置く
+    k = size / (hi.y - lo.y)
+    right, up = Vector(right), Vector((0, 0, 1))
+    rotation = Matrix((right, up, right.cross(up))).transposed().to_4x4()
+    center = Matrix.Translation((-(lo.x + hi.x) / 2, -(lo.y + hi.y) / 2, (SIDE_OUT - depth) / 2))
+    return mesh, Matrix.Translation(wall) @ rotation @ Matrix.Diagonal((k, k, 1, 1)) @ center
+
+
 if '3mf.file' in params:
     path_3mf = os.path.join(out_dir, params['3mf.file'])
     template = params.get('3mf.template')
@@ -253,7 +334,7 @@ if '3mf.file' in params:
             settings = z.read('Metadata/project_settings.config')
         area = [tuple(map(float, p.split('x'))) for p in json.loads(settings)['printable_area']]
         bed = (sum(p[0] for p in area) / len(area), sum(p[1] for p in area) / len(area))
-    filament = params.get('3mf.filament', {})
+    filament = {**params.get('3mf.filament', {}), **color_filament}
     scale = params['blender.export_scale']
 
     # 地形の底面の中心を 3MF のオブジェクトの原点にする
@@ -264,7 +345,7 @@ if '3mf.file' in params:
     to_mm = Matrix.Translation(-origin) @ Matrix.Scale(scale, 4)
     depsgraph = bpy.context.evaluated_depsgraph_get()
     parts = [(obj.name, obj.evaluated_get(depsgraph).to_mesh(), to_mm @ obj.matrix_world,
-              'modifier_part' if obj.name in MODIFIERS else 'normal_part', filament.get(obj.name, 1))
+              'modifier_part' if obj.name in MODIFIERS or obj.name.startswith(COLOR_PREFIX) else 'normal_part', filament.get(obj.name, 1))
              for obj in objects]
     parts.sort(key=lambda p: p[3] == 'modifier_part')
 
@@ -285,6 +366,24 @@ if '3mf.file' in params:
         for line, y in zip(lines, ys):
             mesh, matrix = credit_mesh(line, font, y, size)
             parts.append((line, mesh, matrix, 'modifier_part', params.get('3mf.credit_filament', 1)))
+
+    if '3mf.side_text' in params:
+        font_path = params.get('3mf.side_font', SIDE_FONT)
+        if font_path.lower().endswith('.ttc'):
+            ttc_font(font_path, 0, os.path.join(out_dir, 'work', 'side_font.otf'))
+            font_path = os.path.join(out_dir, 'work', 'side_font.otf')
+        font = bpy.data.fonts.load(font_path)
+        lo = [min((to_mm @ c)[k] for c in corners) for k in range(2)]
+        hi = [max((to_mm @ c)[k] for c in corners) for k in range(2)]
+        for t in params['3mf.side_text']:
+            right, wall = {
+                'west': ((0, -1, 0), (lo[0], -t['x'], t['z'])),
+                'east': ((0, 1, 0), (hi[0], t['x'], t['z'])),
+                'south': ((1, 0, 0), (t['x'], lo[1], t['z'])),
+                'north': ((-1, 0, 0), (-t['x'], hi[1], t['z'])),
+            }[t['side']]
+            mesh, matrix = side_text_mesh(t['text'], font, t['size'], params.get('3mf.side_depth', 0.2), right, Vector(wall))
+            parts.append((t['text'], mesh, matrix, 'negative_part', 1))
 
     name = os.path.splitext(params['3mf.file'])[0]
     oid = len(parts) + 1
