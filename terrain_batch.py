@@ -65,6 +65,56 @@ def import_shp(name, **elevation):
     return bpy.data.objects[name]
 
 
+# 格子状のメッシュ(DEM_RAW で読み込んだ地形)から、格子の x・y と高さの表を作る
+def read_grid(obj):
+    co = np.array([(obj.matrix_world @ v.co)[:] for v in obj.data.vertices])
+    xs, ys = np.unique(co[:, 0].round(3)), np.unique(co[:, 1].round(3))
+    grid = np.full((len(ys), len(xs)), -np.inf)
+    np.maximum.at(grid, (np.searchsorted(ys, co[:, 1].round(3)), np.searchsorted(xs, co[:, 0].round(3))), co[:, 2])
+    return xs, ys, grid
+
+
+# 格子の高さを点 p(x, y の配列)で双一次補間する
+def sample(xs, ys, grid, p):
+    step = xs[1] - xs[0]
+    fx = np.clip((p[:, 0] - xs[0]) / step, 0, len(xs) - 1.0001)
+    fy = np.clip((p[:, 1] - ys[0]) / step, 0, len(ys) - 1.0001)
+    i, j = fx.astype(int), fy.astype(int)
+    tx, ty = fx - i, fy - j
+    return (grid[j, i] * (1 - tx) * (1 - ty) + grid[j, i + 1] * tx * (1 - ty)
+            + grid[j + 1, i] * (1 - tx) * ty + grid[j + 1, i + 1] * tx * ty)
+
+
+# ポリゴンのオブジェクトを、格子点も入れて三角形に分割する(穴は除く)。頂点 p(x, y)と、表向き(反時計回り)の三角形を返す
+#   lines((始点, 終点) の組)を渡すと、その線でも分割する
+def triangulate_with_grid(obj, grid_points, lines=()):
+    outline = [(obj.matrix_world @ v.co).to_2d() for v in obj.data.vertices]
+    n = len(outline) + len(grid_points)
+    ends = [Vector(q) for line in lines for q in line]
+    verts, _, faces, _, _, _ = delaunay_2d_cdt(outline + grid_points + ends, [(n + 2 * k, n + 2 * k + 1) for k in range(len(lines))],
+                                               [list(f.vertices) for f in obj.data.polygons], 3, 1e-4)
+    used = sorted({i for f in faces for i in f})
+    index = {v: k for k, v in enumerate(used)}
+    p = np.array([verts[i][:] for i in used])
+    tris = []
+    for f in faces:
+        a, b, c = (index[i] for i in f)
+        area = (p[b, 0] - p[a, 0]) * (p[c, 1] - p[a, 1]) - (p[b, 1] - p[a, 1]) * (p[c, 0] - p[a, 0])
+        tris.append((a, b, c) if area > 0 else (a, c, b))
+    return p, tris
+
+
+# 上の面の高さ z_top と下の面の高さ z_bottom(頂点ごと)で挟んだ立体のメッシュを作る
+def prism(name, p, tris, z_top, z_bottom):
+    nv = len(p)
+    directed = {(t[k], t[(k + 1) % 3]) for t in tris for k in range(3)}
+    walls = [(a, b) for a, b in directed if (b, a) not in directed]
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(np.vstack([np.c_[p, z_top], np.c_[p, z_bottom]]).tolist(), [],
+                     tris + [(a + nv, c + nv, b + nv) for a, b, c in tris] + [(a + nv, b + nv, b, a) for a, b in walls])
+    return mesh
+
+
 # 1. 地形: 底面をフラット化して面を張る
 bpy.ops.importgis.georaster(filepath=os.path.join(out_dir, 'body.tif'), importMode='DEM_RAW', rastCRS=crs)
 body = bpy.data.objects['body']
@@ -155,6 +205,54 @@ water = {
 ground = BVHTree.FromObject(body, bpy.context.evaluated_depsgraph_get())
 objects = [body]
 for name in params['parts']:
+    if name == 'river' and params.get('river.surface') == 'dem':
+        # 川の水面を、削る前の地形(surface.tif)に沿わせる: 格子点も入れて分割し、
+        #   水面 = 削る前の地表 − river_lower、底 = 水面 − river_extrude(地形の削りと同じ格子なので、どこでも差が一定になる)
+        bpy.ops.importgis.georaster(filepath=os.path.join(out_dir, 'surface.tif'), importMode='DEM_RAW', rastCRS=crs)
+        surface_obj = bpy.data.objects['surface']
+        apply_height_scale(surface_obj)
+        xs, ys, uncut = read_grid(surface_obj)
+        bpy.data.objects.remove(surface_obj)
+        shp = import_shp(name, elevSource='NONE')
+        # 岸のセル(削った角と削っていない角がまじるセル)では、地形の三角形の辺(セルの4辺と対角線)でも分割して、水面が地形の折れ目に沿うようにする
+        #   (水面の頂点が地形より上なら、地形の三角形の中でも水面が上になる)
+        _, _, cut = read_grid(body)
+        is_cut = cut < uncut - 0.01
+        mixed = ((is_cut[:-1, :-1] | is_cut[1:, :-1] | is_cut[:-1, 1:] | is_cut[1:, 1:])
+                 & ~(is_cut[:-1, :-1] & is_cut[1:, :-1] & is_cut[:-1, 1:] & is_cut[1:, 1:]))
+        step = xs[1] - xs[0]
+        # 細い川はセルの角を1つも削らないことがあるので、川の輪郭の頂点があるセルも入れる
+        for v in shp.data.vertices:
+            i, j = int((v.co.x - xs[0]) // step), int((v.co.y - ys[0]) // step)
+            if 0 <= j < mixed.shape[0] and 0 <= i < mixed.shape[1]:
+                mixed[j, i] = mixed[j, i] or not (is_cut[j, i] and is_cut[j + 1, i] and is_cut[j, i + 1] and is_cut[j + 1, i + 1])
+        body.data.calc_loop_triangles()
+        bv = body.data.vertices
+        diagonals = []
+        for tri in body.data.loop_triangles:
+            for a, b in ((tri.vertices[0], tri.vertices[1]), (tri.vertices[1], tri.vertices[2]), (tri.vertices[2], tri.vertices[0])):
+                pa, pb = bv[a].co, bv[b].co
+                if abs(pa.x - pb.x) > step / 2 and abs(pa.y - pb.y) > step / 2 and abs(abs(pa.x - pb.x) - step) < 1e-3:
+                    i, j = int(round((min(pa.x, pb.x) - xs[0]) / step)), int(round((min(pa.y, pb.y) - ys[0]) / step))
+                    if 0 <= j < mixed.shape[0] and 0 <= i < mixed.shape[1] and mixed[j, i]:
+                        diagonals.append((pa.to_2d(), pb.to_2d()))
+        for j, i in np.argwhere(mixed):
+            x0, x1, y0, y1 = xs[i], xs[i + 1], ys[j], ys[j + 1]
+            diagonals += [((x0, y0), (x1, y0)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1)), ((x1, y0), (x1, y1))]
+        p, tris = triangulate_with_grid(shp, [Vector((x, y)) for y in ys for x in xs], list({tuple(tuple(round(float(c), 4) for c in q) for q in d) for d in diagonals}))
+        bpy.data.objects.remove(shp)
+        z_top = sample(xs, ys, uncut, p) - params['blender.river_lower']
+        # 岸の際は、削ったセルと削っていないセルの間で地形が補間されて川の上に出るので、そこは水面を地形の 0.05 mm 上まで上げる
+        #   (川が輪郭いっぱいまで見えるように)
+        lift = 0.05 / params['blender.export_scale']
+        for k, (x, y) in enumerate(p):
+            hit = ground.ray_cast(Vector((x, y, 10000)), Vector((0, 0, -1)))[0]
+            if hit is not None:
+                z_top[k] = max(z_top[k], hit.z + lift)
+        obj = bpy.data.objects.new(name, prism(name, p, tris, z_top, z_top - params['blender.river_extrude']))
+        scene.collection.objects.link(obj)
+        objects.append(obj)
+        continue
     obj = import_shp(name, **water.get(name, dict(elevSource='GEOM')))
     if name == 'lake':
         obj.data.transform(Matrix.Translation((0, 0, params['lake.surface'])))
@@ -211,26 +309,16 @@ COLOR_PREFIX = '色_'
 color_filament = {}
 if 'color.classes' in params:
     mm = 1 / params['blender.export_scale']
-    co = np.array([(body.matrix_world @ v.co)[:] for v in body.data.vertices])
-    xs, ys = np.unique(co[:, 0].round(3)), np.unique(co[:, 1].round(3))
-    top = np.full((len(ys), len(xs)), -np.inf)
-    np.maximum.at(top, (np.searchsorted(ys, co[:, 1].round(3)), np.searchsorted(xs, co[:, 0].round(3))), co[:, 2])
+    xs, ys, top = read_grid(body)
     padded = np.pad(top, 1, mode='edge')
     lowest = np.min([padded[1 + dj:1 + dj + len(ys), 1 + di:1 + di + len(xs)] for dj in (-1, 0, 1) for di in (-1, 0, 1)], 0)
-    floor = np.minimum(np.maximum(lowest - params['color.depth'] * mm, co[:, 2].min() + params['color.floor'] * mm), top - 0.05 * mm)
-    step = xs[1] - xs[0]
+    z_bottom = min((body.matrix_world @ Vector(corner)).z for corner in body.bound_box)
+    floor = np.minimum(np.maximum(lowest - params['color.depth'] * mm, z_bottom + params['color.floor'] * mm), top - 0.05 * mm)
 
     def surface(grid, p):
-        fx = np.clip((p[:, 0] - xs[0]) / step, 0, len(xs) - 1.0001)
-        fy = np.clip((p[:, 1] - ys[0]) / step, 0, len(ys) - 1.0001)
-        i, j = fx.astype(int), fy.astype(int)
-        tx, ty = fx - i, fy - j
-        return (grid[j, i] * (1 - tx) * (1 - ty) + grid[j, i + 1] * tx * (1 - ty)
-                + grid[j + 1, i] * (1 - tx) * ty + grid[j + 1, i + 1] * tx * ty)
+        return sample(xs, ys, grid, p)
 
     grid_points = [Vector((x, y)) for y in ys for x in xs]
-
-    z_bottom = min((body.matrix_world @ Vector(corner)).z for corner in body.bound_box)
 
     # 等高線の板: 地表が板の高さにかかる三角形だけを、板の上下の面で挟んだ柱にする
     # 頂点だけで接する三角形(蝶ネクタイ形)があると、板の側面の辺が 3 枚以上の面で共有されて非多様体になるので、
@@ -297,28 +385,13 @@ if 'color.classes' in params:
         return mesh
     for number, c in enumerate(params['color.classes'], 1):
         shp = import_shp(f'color_{number}', elevSource='NONE')
-        outline = [(shp.matrix_world @ v.co).to_2d() for v in shp.data.vertices]
-        # 地形の格子点も入れて分割し、皮が地表に沿うようにする(出力の種類 3 は、ポリゴンの内側の三角形だけ)
-        verts, _, faces, _, _, _ = delaunay_2d_cdt(outline + grid_points, [], [list(p.vertices) for p in shp.data.polygons], 3, 1e-4)
+        # 地形の格子点も入れて分割し、皮が地表に沿うようにする
+        p, tris = triangulate_with_grid(shp, grid_points)
         bpy.data.objects.remove(shp)
-        used = sorted({i for f in faces for i in f})
-        index = {v: k for k, v in enumerate(used)}
-        p = np.array([verts[i][:] for i in used])
-        tris = []
-        for f in faces:
-            a, b, c3 = (index[i] for i in f)
-            area = (p[b, 0] - p[a, 0]) * (p[c3, 1] - p[a, 1]) - (p[b, 1] - p[a, 1]) * (p[c3, 0] - p[a, 0])
-            tris.append((a, b, c3) if area > 0 else (a, c3, b))
-        nv = len(p)
-        directed = {(t[k], t[(k + 1) % 3]) for t in tris for k in range(3)}
-        walls = [(a, b) for a, b in directed if (b, a) not in directed]
         if 'contour' in c:
             mesh = contour_slabs(c, p, tris)
         else:
-            mesh = bpy.data.meshes.new(c['name'])
-            mesh.from_pydata(np.vstack([np.c_[p, surface(top, p) + params['color.top'] * mm], np.c_[p, surface(floor, p)]]).tolist(), [],
-                             tris + [(a + nv, c3 + nv, b + nv) for a, b, c3 in tris]
-                             + [(a + nv, b + nv, b, a) for a, b in walls])
+            mesh = prism(c['name'], p, tris, surface(top, p) + params['color.top'] * mm, surface(floor, p))
         obj = bpy.data.objects.new(COLOR_PREFIX + c['name'], mesh)
         scene.collection.objects.link(obj)
         objects.append(obj)
