@@ -164,6 +164,9 @@ for obj in objects[1:]:
 # 色分け: QGIS の color_<番号>.shp(color.classes の順)を、地表に沿った薄い皮(上は地表の color.top mm 上、下は color.depth mm 下)にする
 #   3MF ではモディファイアにする。急な斜面でも横に厚みが残るよう、下はまわりのセル(3x3)のいちばん低い地表から測り、
 #   底面に色が出ないよう、底面から color.floor mm より下には下げない
+#   contour (m)を書いたクラス(等高線)は皮ではなく、contour ごとの標高(skip の倍数を除く)に置いた layers 層の厚みの板を、
+#   ポリゴンの形に切り抜いたものにする。板は color.layer_height(積層ピッチ)と color.first_layer(1層目)の層の境目にそろえる
+#   (色の切り替えがその層だけになる)
 COLOR_PREFIX = '色_'
 color_filament = {}
 if 'color.classes' in params:
@@ -186,6 +189,36 @@ if 'color.classes' in params:
                 + grid[j + 1, i] * (1 - tx) * ty + grid[j + 1, i + 1] * tx * ty)
 
     grid_points = [Vector((x, y)) for y in ys for x in xs]
+
+    z_bottom = min((body.matrix_world @ Vector(corner)).z for corner in body.bound_box)
+
+    # 等高線の板: 地表が板の高さにかかる三角形だけを、板の上下の面で挟んだ柱にする
+    def contour_slabs(c, p, tris):
+        s = surface(top, p)
+        t = np.array(tris)
+        s_min, s_max = s[t].min(1), s[t].max(1)
+        verts, faces = [], []
+        for level in np.arange(np.ceil(top.min() / height_scale / c['contour']), top.max() / height_scale / c['contour']) * c['contour']:
+            if 'skip' in c and level % c['skip'] == 0:
+                continue
+            # 標高の高さ(底面から mm)に近い層の境目から layers 層
+            layer_height, first_layer = params['color.layer_height'], params['color.first_layer']
+            k = round(((level * height_scale - z_bottom) / mm - first_layer) / layer_height - c['layers'] / 2)
+            z0 = (first_layer + layer_height * k) * mm + z_bottom
+            z1 = z0 + layer_height * c['layers'] * mm
+            sel = t[(s_min <= z1) & (s_max >= z0)]
+            if not len(sel):
+                continue
+            used, sel = np.unique(sel, return_inverse=True)
+            sel = sel.reshape(-1, 3) + len(verts)
+            nv = len(used)
+            verts += np.c_[p[used], np.full(nv, z1)].tolist() + np.c_[p[used], np.full(nv, z0)].tolist()
+            directed = {(a, b) for tr in sel.tolist() for a, b in zip(tr, tr[1:] + tr[:1])}
+            faces += [tuple(tr) for tr in sel.tolist()] + [(a + nv, c3 + nv, b + nv) for a, b, c3 in sel.tolist()]
+            faces += [(a + nv, b + nv, b, a) for a, b in directed if (b, a) not in directed]
+        mesh = bpy.data.meshes.new(c['name'])
+        mesh.from_pydata(verts, [], faces)
+        return mesh
     for number, c in enumerate(params['color.classes'], 1):
         shp = import_shp(f'color_{number}', elevSource='NONE')
         outline = [(shp.matrix_world @ v.co).to_2d() for v in shp.data.vertices]
@@ -203,10 +236,13 @@ if 'color.classes' in params:
         nv = len(p)
         directed = {(t[k], t[(k + 1) % 3]) for t in tris for k in range(3)}
         walls = [(a, b) for a, b in directed if (b, a) not in directed]
-        mesh = bpy.data.meshes.new(c['name'])
-        mesh.from_pydata(np.vstack([np.c_[p, surface(top, p) + params['color.top'] * mm], np.c_[p, surface(floor, p)]]).tolist(), [],
-                         tris + [(a + nv, c3 + nv, b + nv) for a, b, c3 in tris]
-                         + [(a + nv, b + nv, b, a) for a, b in walls])
+        if 'contour' in c:
+            mesh = contour_slabs(c, p, tris)
+        else:
+            mesh = bpy.data.meshes.new(c['name'])
+            mesh.from_pydata(np.vstack([np.c_[p, surface(top, p) + params['color.top'] * mm], np.c_[p, surface(floor, p)]]).tolist(), [],
+                             tris + [(a + nv, c3 + nv, b + nv) for a, b, c3 in tris]
+                             + [(a + nv, b + nv, b, a) for a, b in walls])
         obj = bpy.data.objects.new(COLOR_PREFIX + c['name'], mesh)
         scene.collection.objects.link(obj)
         objects.append(obj)
