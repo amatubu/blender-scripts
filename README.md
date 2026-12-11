@@ -35,7 +35,7 @@ QGIS-scripts の一括処理(terrain_batch)の出力フォルダを読み込み�
 | パーツ | 読み込む高さ | 処理 |
 |---|---|---|
 | body(地形) | ラスタの値 | 底面を `base_z` (m)で平らにする |
-| river(川) | Z 値 | Z方向に `river_lower` (m)下げて、`river_extrude` (m)下に押し出す。`river.surface` が `dem` のとき(試験中)は、`surface.tif`(削る前の地形)の格子点と、岸のセルの地形の三角形の辺でも分割し、水面を削る前の地表 − `river_lower` にする(岸の際は地形の 0.05 mm 上まで上げる) |
+| river(川) | Z 値 | Z方向に `river_lower` (m)下げて、`river_extrude` (m)下に押し出す。`river.surface` が `dem` のとき(QGIS 側の標準)は、`surface.tif`(削る前の地形)の格子点と、岸のセルの地形の三角形の辺でも分割し、水面を削る前の地表 − `river_lower` にする(岸の際は地形の 0.05 mm 上まで上げる) |
 | pond(池) | `alti_min` 属性(池のまわりの最低標高) | Z方向に `pond_lower` (m)下げて、`pond_extrude` (m)下に押し出す |
 | lake(湖) | 湖面標高 `lake.surface` | Z方向に `lake_lower` (m)下げて、`lake_extrude` (m)下に押し出す |
 | sea(海) | 0 | Z方向に `sea_lower` (m)下げて、`sea_extrude` (m)下に押し出す |
