@@ -89,6 +89,43 @@ def process_highway(obj, extrude_dist, ground):
     bm.free()
 
 
+# ダム: 高速道路と同じように押し出したあと、ダムごとに底面を下の地面のいちばん低いところまで下ろす
+#   谷をまたぐダムは頂点が両岸にしかなく、底面が谷の上に浮いてしまうため(1 m 間隔で地面の高さを調べる)
+def process_dam(obj, extrude_dist, ground):
+    process_highway(obj, extrude_dist, ground)
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    footprint = BVHTree.FromBMesh(bm)
+    seen = set()
+    for start in bm.verts:
+        if start in seen:
+            continue
+        island, stack = {start}, [start]
+        while stack:
+            v = stack.pop()
+            for e in v.link_edges:
+                other = e.other_vert(v)
+                if other not in island:
+                    island.add(other)
+                    stack.append(other)
+        seen |= island
+        xs, ys = [v.co.x for v in island], [v.co.y for v in island]
+        top_z = max(v.co.z for v in island)
+        lowest = min(v.co.z for v in island)
+        for x in np.arange(min(xs), max(xs) + 1, 1.0):
+            for y in np.arange(min(ys), max(ys) + 1, 1.0):
+                if footprint.ray_cast(Vector((x, y, top_z + 1)), Vector((0, 0, -1)))[0] is None:
+                    continue
+                hit = ground.ray_cast(Vector((x, y, 10000)), Vector((0, 0, -1)))[0]
+                if hit is not None:
+                    lowest = min(lowest, hit.z)
+        for v in island:
+            if v.co.z < top_z - extrude_dist / 2:
+                v.co.z = lowest
+    bm.to_mesh(obj.data)
+    bm.free()
+
+
 # 重なり合う立体を 1 つにまとめる(STL を読み込むと重なった頂点がつながり、非多様体になるため)
 #   ごく短い辺は先につぶしておく(残ると、まとめたあとも立体どうしが辺で接したままになる)
 def union_parts(obj):
@@ -107,7 +144,7 @@ def union_parts(obj):
 # 2. QGIS で作ったパーツ(params.json の parts)
 #   川・池・湖・海: 水面の高さ(削る前の地表の高さ)で読み込み、下げてから下に押し出す
 #     池は池のまわりの最低標高(alti_min)、湖は湖面標高、海は 0
-#   高速道路・IC: 高さつきで読み込み、上に押し出して底面を地形まで下ろす
+#   高速道路・IC・ダム: 高さつきで読み込み、上に押し出して底面を地形まで下ろす
 #   道路・鉄道・散策路: 地表の高さで読み込み、法線方向(上)に押し出す
 water = {
     'river': dict(elevSource='GEOM'),
@@ -128,6 +165,9 @@ for name in params['parts']:
             extrude_dist=params[f'blender.{name}_extrude'],
             move_dist=params[f'blender.{name}_lower'],
         )
+    elif name == 'dam':
+        # 下の地面のいちばん高いところから dam_extrude 上に出す
+        process_dam(obj, params['blender.dam_extrude'], ground)
     elif name in ('highway', 'ic'):
         # IC のランプも高速道路と同じ厚み
         process_highway(obj, params['blender.highway_extrude'], ground)
@@ -193,6 +233,39 @@ if 'color.classes' in params:
     z_bottom = min((body.matrix_world @ Vector(corner)).z for corner in body.bound_box)
 
     # 等高線の板: 地表が板の高さにかかる三角形だけを、板の上下の面で挟んだ柱にする
+    # 頂点だけで接する三角形(蝶ネクタイ形)があると、板の側面の辺が 3 枚以上の面で共有されて非多様体になるので、
+    #   その頂点を、辺でつながる三角形のまとまりごとに別の頂点にする(新しい頂点の元の番号を extra に足す)
+    def split_pinched(sel, n, extra):
+        sel = [list(tr) for tr in sel]
+        corners = {}
+        for i, tr in enumerate(sel):
+            for v in tr:
+                corners.setdefault(v, []).append(i)
+        for v, around in corners.items():
+            group = {i: i for i in around}
+
+            def root(i):
+                while group[i] != i:
+                    i = group[i]
+                return i
+            by_other = {}
+            for i in around:
+                for u in sel[i]:
+                    if u != v:
+                        by_other.setdefault(u, []).append(i)
+            for shared in by_other.values():
+                for i in shared[1:]:
+                    group[root(i)] = root(shared[0])
+            fans = {}
+            for i in around:
+                fans.setdefault(root(i), []).append(i)
+            for fan in list(fans.values())[1:]:
+                new = n + len(extra)
+                extra.append(v)
+                for i in fan:
+                    sel[i][sel[i].index(v)] = new
+        return np.array(sel)
+
     def contour_slabs(c, p, tris):
         s = surface(top, p)
         t = np.array(tris)
@@ -209,10 +282,13 @@ if 'color.classes' in params:
             sel = t[(s_min <= z1) & (s_max >= z0)]
             if not len(sel):
                 continue
+            extra = []
+            sel = split_pinched(sel, len(p), extra)
+            points = np.vstack([p, p[extra]]) if extra else p
             used, sel = np.unique(sel, return_inverse=True)
             sel = sel.reshape(-1, 3) + len(verts)
             nv = len(used)
-            verts += np.c_[p[used], np.full(nv, z1)].tolist() + np.c_[p[used], np.full(nv, z0)].tolist()
+            verts += np.c_[points[used], np.full(nv, z1)].tolist() + np.c_[points[used], np.full(nv, z0)].tolist()
             directed = {(a, b) for tr in sel.tolist() for a, b in zip(tr, tr[1:] + tr[:1])}
             faces += [tuple(tr) for tr in sel.tolist()] + [(a + nv, c3 + nv, b + nv) for a, b, c3 in sel.tolist()]
             faces += [(a + nv, b + nv, b, a) for a, b in directed if (b, a) not in directed]
@@ -379,6 +455,15 @@ if '3mf.file' in params:
                      (min(c.y for c in corners) + max(c.y for c in corners)) / 2,
                      min(c.z for c in corners))) * scale
     to_mm = Matrix.Translation(-origin) @ Matrix.Scale(scale, 4)
+    # プライムタワーと重なるなら、模型をベッドの右端(2 mm 内側)に寄せる(重なるとスライスできないため)
+    #   タワーはブリムや拭き取りの分だけ設定の幅より広がるので、右端まで寄せて間をあける
+    if settings and json.loads(settings).get('enable_prime_tower') == '1':
+        project = json.loads(settings)
+        half = (max(c.x for c in corners) - min(c.x for c in corners)) * scale / 2
+        tower_right = float(project['wipe_tower_x'][0]) + float(project['prime_tower_width'])
+        right = max(p[0] for p in area) - 2
+        if bed[0] - half < tower_right < right - 2 * half:
+            bed = (right - half, bed[1])
     depsgraph = bpy.context.evaluated_depsgraph_get()
     parts = [(obj.name, obj.evaluated_get(depsgraph).to_mesh(), to_mm @ obj.matrix_world,
               'modifier_part' if obj.name in MODIFIERS or obj.name.startswith(COLOR_PREFIX) else 'normal_part', filament.get(obj.name, 1))
